@@ -183,7 +183,7 @@ def send(crew, a: dict, text: str, images: list[dict] | None = None) -> bool:
     this never blocks. False when the process is gone, its pipe broke, or it has not read for procs.STDIN_LIMIT seconds."""
     w = crew.writers.get(a["key"])
     if w and w.stuck():
-        w.error = w.error or f"claude has not read its input for {int(procs.STDIN_LIMIT)} s"
+        w.error = w.error or f"claude has not read its input for {int(w.limit())} s"
     if not w or w.error or not crew._alive(a["key"]):
         why = w.error if w and w.error else "the process is not running"
         crew._kill_proc(a["key"])
@@ -200,7 +200,7 @@ def check_writers(crew) -> bool:
     hung = False
     for key, w in list(crew.writers.items()):
         if w.stuck() and (a := crew._agent(key)):
-            crew._fail(a, f"claude has not read its input for {int(procs.STDIN_LIMIT)} s and was ended; its session is kept")
+            crew._fail(a, f"claude has not read its input for {int(w.limit())} s and was ended; its session is kept")
             hung = True
     return hung
 

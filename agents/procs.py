@@ -13,6 +13,8 @@ import time
 IS_WIN = os.name == "nt"
 
 STDIN_LIMIT = 15.0  # a write to an agent's stdin that blocks longer than this means the process is hung
+STARTUP_LIMIT = 180.0  # the same, before the process has printed anything: Claude reads no input while it loads its
+# skills and connects its MCP servers, and a brief bigger than the pipe buffer waits for that (a new lane took > 15 s)
 
 
 def proc_cmdlines(pids) -> dict[int, str]:
@@ -128,6 +130,7 @@ class StdinWriter:
 
     def __init__(self, p: subprocess.Popen):
         self.p, self.q, self.since, self.error = p, queue.Queue(), None, None
+        self.ready = False  # set once the process prints its first line: it has started and reads its input
         threading.Thread(target=self._run, daemon=True).start()
 
     def put(self, line: str) -> None:
@@ -136,8 +139,11 @@ class StdinWriter:
     def close(self) -> None:
         self.q.put(None)
 
+    def limit(self) -> float:
+        return STDIN_LIMIT if self.ready else STARTUP_LIMIT
+
     def stuck(self, limit: float | None = None) -> bool:
-        return self.since is not None and time.time() - self.since > (STDIN_LIMIT if limit is None else limit)
+        return self.since is not None and time.time() - self.since > (self.limit() if limit is None else limit)
 
     def _run(self) -> None:
         while (line := self.q.get()) is not None:

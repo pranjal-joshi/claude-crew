@@ -707,6 +707,8 @@ class Crew:
             line = line.strip()
             if not line:
                 continue
+            if (w := self.writers.get(a["key"])) and not w.ready:
+                w.ready = True  # it has started: from now on a write that blocks 15 s means it hung
             try:
                 d = json.loads(line)
             except json.JSONDecodeError:

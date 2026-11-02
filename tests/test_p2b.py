@@ -595,6 +595,7 @@ class HungStdin(TempCrewCase):
         a = self.crew.agents["builder"]
         self.crew.procs["builder"] = p  # the process never reads, so a big write fills the pipe and blocks
         self.crew.writers["builder"] = agents.procs.StdinWriter(p)
+        self.crew.writers["builder"].ready = True  # it had started: the short limit applies
         t0 = time.time()
         self.assertTrue(self.crew._send(a, "x" * 4_000_000))
         self.assertTrue(self.crew._send(a, "second"))
@@ -616,12 +617,31 @@ class HungStdin(TempCrewCase):
         a.update(status="running", task=1)
         self.crew.procs["builder"] = p
         self.crew.writers["builder"] = agents.procs.StdinWriter(p)
+        self.crew.writers["builder"].ready = True
         self.crew._send(a, "y" * 4_000_000)
         wait_for(lambda: self.crew.writers["builder"].stuck(0.3), "the writer to be stuck", 10)
         with mock.patch.object(agents.procs, "STDIN_LIMIT", 0.3):
             self.crew.dispatch()
         self.assertEqual((a["status"], t["col"]), ("error", "backlog"))
         wait_for(lambda: p.poll() is not None, "the hung process to be ended", 15)
+
+    def test_a_process_still_starting_gets_the_longer_limit(self):
+        """A new lane's Claude reads nothing while it loads skills and MCP servers; a big brief waited on that and the
+        15 s hang check killed it three times in a row."""
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             text=True, **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if server.IS_WIN else {"start_new_session": True}))
+        self.addCleanup(reap, p)
+        a = self.crew.agents["builder"]
+        self.crew.procs["builder"] = p
+        w = self.crew.writers["builder"] = agents.procs.StdinWriter(p)
+        self.crew._send(a, "z" * 4_000_000)
+        wait_for(lambda: w.stuck(0.3), "the writer to be blocked", 10)
+        with mock.patch.object(agents.procs, "STDIN_LIMIT", 0.3):
+            self.assertFalse(w.stuck())
+            self.assertFalse(self.crew._check_writers())
+            self.assertIn("builder", self.crew.procs)
+            w.ready = True  # it printed its first line: now a blocked write is a hang
+            self.assertTrue(w.stuck())
 
 
 if __name__ == "__main__":
