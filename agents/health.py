@@ -17,7 +17,8 @@ REPAIR_AFTER = 20  # seconds a state must stay wrong before it is repaired
 RETRY_WAITS = (30, 120)  # seconds before each automatic retry; len() is how many a task gets
 TRANSIENT_RE = re.compile(r"overloaded|rate.?limit|too many requests|\b(?:429|500|502|503|504|529)\b|timed? ?out|timeout|"
                           r"econnreset|econnrefused|socket hang up|connection (?:error|reset|refused|closed)|network error|"
-                          r"exited unexpectedly|internal server error|service unavailable", re.I)
+                          r"exited unexpectedly|internal server error|service unavailable|has not read its input", re.I)
+LOST_SESSION_RE = re.compile(r"No conversation found with session ID", re.I)
 
 
 def now() -> float:
@@ -101,6 +102,41 @@ def schedule_retry(crew, a: dict, t: dict | None, msg: str) -> bool:
     a["retry"] = {"task": t["id"], "at": now() + wait}
     crew.event("retry", f"#{t['id']} failed ({msg[:80]}): {a['name']} retries in {wait} s ({n + 1} of {len(RETRY_WAITS)})", a["name"])
     return True
+
+
+def lost_session(crew, a: dict, t: dict | None, msg: str) -> bool:
+    """The turn failed because Claude could not resume the session Crew gave it (gone from disk, or never written when
+    the process died at launch). Forget that session and run t again at once on a fresh one; that uses no retry.
+    Once per task: a fresh session that fails too goes the usual way."""
+    recent = " ".join(str(e.get("text") or "") for e in a["log"][-4:])
+    if not t or t.get("lost_session") or not LOST_SESSION_RE.search(f"{msg} {recent}"):
+        return False
+    sid = a.get("session") or (t.get("sessions") or {}).get(a["name"]) or ""
+    crew._kill_proc(a["key"])
+    a["session"] = None
+    for x in crew.tasks:  # every card that would resume it
+        if sid and (x.get("sessions") or {}).get(a["name"]) == sid:
+            x["sessions"].pop(a["name"])
+    t["lost_session"] = sid
+    t.pop("retry_at", None)
+    t.update(col="backlog", who=a["name"])
+    a.update(status="idle", error=None, task=None, activity="", since=None)
+    crew.log(a, "sys", f"session {sid[:8]} could not be resumed: #{t['id']} starts again on a fresh session")
+    crew.event("retry", f"#{t['id']}: {a['name']}'s session was gone · starting it again on a fresh session", a["name"])
+    return True
+
+
+def park(crew, a: dict, t: dict, msg: str) -> None:
+    """A turn on t failed and won't be retried: t waits on hold in the backlog (Resume on its card runs it again) with
+    an alert, and the agent goes back to idle so its other work carries on. Before, the agent stayed in error and took
+    nothing else, with no alert, so the card and every workflow waiting on it sat still."""
+    t.pop("retry_at", None)
+    t.update(col="backlog", who=t.get("pinned") or a["name"], hold=True)
+    crew.raise_alert(f"#{t['id']} stopped: {a['name']} failed", "warning",
+                     f"{msg[:300]}\nResume it on its card to run it again, or send it to someone else.",
+                     agent=a["name"], key=f"retry:{t['id']}")
+    a.pop("retry", None)
+    a.update(status="idle", task=None, activity="", since=None)
 
 
 def tick_retries(crew) -> bool:

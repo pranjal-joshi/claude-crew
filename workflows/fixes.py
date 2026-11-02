@@ -173,6 +173,42 @@ def start(crew, t: dict, reason: str = "", join: str | None = None, by: str = "y
     return {"ok": True, "run": fx["id"], "joined": bool(join)}
 
 
+STALL = 2 * 3600  # a fix run's next card that hasn't started in this long, outside a watch, has stalled
+
+
+def stalled(crew, fx: dict) -> str | None:
+    """Why fix run fx has stopped moving, or None. A card waiting on it skips its own watch meanwhile, so a fix run that
+    sits still would hold that card forever (a step on hold, its agent in error, or a card nobody picks up)."""
+    cur = next((x for k in fx.get("tasks") or [] if k and (x := crew._task(k)) and x["col"] != "done"), None)
+    if not cur:
+        return None
+    if cur.get("hold"):
+        return f"#{cur['id']} is stopped and waits for a person"
+    if cur["col"] != "backlog" or (cur.get("wait") or {}).get("probe"):
+        return None
+    ag = crew.agents.get(cur.get("who") or "")
+    if ag and ag["status"] == "error" and not ag.get("retry") and not any(ln.get("retry") for ln in crew._lanes(ag)):
+        return f"#{cur['id']}'s agent {ag['name']} is in error"
+    quiet = time.time() - max(cur.get("created") or 0, cur.get("started") or 0, cur.get("retry_at") or 0)
+    if quiet > STALL:
+        return f"#{cur['id']} has waited {int(quiet // 3600)} h without starting"
+    return None
+
+
+def end_stalled(crew, fx: dict, why: str) -> None:
+    """Stop a stalled fix run and close its open cards; the tick below then wakes the cards waiting on it."""
+    runs.stop(crew, fx)
+    fx["note"] = f"stalled: {why}. Stopped so the deploy watch checks again."
+    for k in fx.get("tasks") or []:
+        if k and (x := crew._task(k)) and x["col"] != "done":
+            crew._release(x)
+            x.pop("wait", None)
+            x.pop("hold", None)
+            x.update(col="done", decision={"verdict": "stop", "reason": fx["note"], "by": "Crew", "t": time.time()})
+            crew.resolve_alert(f"retry:{k}", "its fix run was stopped")
+    crew.event("workflow", f"🛠 {NAME} {fx['id']} {fx['note']}")
+
+
 def tick(crew) -> None:
     """A fix run that ended (merged, stopped, failed or deleted) wakes every card waiting on it. Lock held."""
     for t in crew.tasks:
@@ -180,6 +216,8 @@ def tick(crew) -> None:
         if not (rid := w.get("fixing")):
             continue
         fx = runs.find_run(crew, rid)
+        if fx and fx["status"] == "running" and (why := stalled(crew, fx)):
+            end_stalled(crew, fx, why)
         if fx and fx["status"] == "running":
             continue
         w.pop("fixing")

@@ -210,10 +210,12 @@ def fail(crew, a: dict, msg: str) -> None:
     crew._kill_proc(a["key"])
     a["status"], a["error"], a["activity"] = "error", msg[:400], ""
     crew.log(a, "error", a["error"])
-    if (t := crew._task(a["task"]) if a["task"] else None) and t["col"] == "doing":
-        t["col"], t["who"] = "backlog", t.get("pinned")
-    a["task"] = None
     crew.event("error", f"{a['name']}: {msg[:120]}", a["name"])
+    if (t := crew._task(a["task"]) if a["task"] else None) and t["col"] == "doing":
+        from . import health  # a hung process is retried like any passing failure; after that the card waits for you
+        if not health.schedule_retry(crew, a, t, msg):
+            health.park(crew, a, t, msg)
+    a["task"] = None
 
 
 def pid_flush(crew) -> None:

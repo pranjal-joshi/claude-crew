@@ -219,7 +219,7 @@ class Fallback(TempCrewCase):
         self.crew.act("configure", {"agent": self.a["name"], "fallback": ""})
         self.crew._on_event(self.a, {"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "bad model",
                                      "total_cost_usd": 0})
-        self.assertEqual((self.a["status"], self.t.get("on_fallback")), ("error", None))
+        self.assertEqual((self.a["status"], self.t.get("hold"), self.t.get("on_fallback")), ("idle", True, None))
 
 
 if __name__ == "__main__":

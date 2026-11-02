@@ -101,6 +101,21 @@ def digest(out: str) -> str:
     return hashlib.sha1(out.encode("utf-8", "replace")).hexdigest()
 
 
+def order_clash(rx: str, out: str) -> str | None:
+    """Why pattern rx can never match out, when it names JSON keys ("status": … "result": …) in an order out doesn't
+    have them in. az and gh print the keys of a --query object alphabetically, whatever order the query names them."""
+    keys = list(dict.fromkeys(re.findall(r'"(\w+)"\s*:', rx or "")))
+    if len(keys) < 2:
+        return None
+    pos = [out.find(f'"{k}"') for k in keys]
+    if min(pos) < 0 or pos == sorted(pos):
+        return None
+    have = [k for _, k in sorted(zip(pos, keys))]
+    return (f"it expects the keys in the order {', '.join(keys)}, but the output has {', '.join(have)} (az and gh "
+            "print them alphabetically). Match each one on its own, e.g. (?=[\\s\\S]*\"status\": \"completed\")"
+            "(?=[\\s\\S]*\"result\": \"succeeded\")")
+
+
 def set_watch(crew, p: dict) -> dict:
     """Crew tool `watch`: the running agent puts a command on its ⟳ step; an empty command removes it."""
     src = crew._src(p)  # the lane that called
@@ -137,7 +152,9 @@ def set_watch(crew, p: dict) -> dict:
     wakes = [x for x in ("matches done" if done else "", "matches fail with a new failure" if fail else "",
                          "" if fail else "changes") if x]
     return {"ok": True, "note": f"Crew runs it every {WATCH_EVERY} min and wakes you only when its output "
-                                + " or ".join(wakes) + ". End your turn with a short status."}
+                                + " or ".join(wakes) + ". The patterns are searched in the output as printed: az and gh "
+                                "print a --query object's keys alphabetically, so don't rely on key order. End your "
+                                "turn with a short status."}
 
 
 def tick(crew) -> None:
@@ -200,9 +217,13 @@ def _probe(crew, t: dict) -> None:
             pr["failed"], pr["failed_items"] = h, sorted(seen | failing)[-SEEN_MAX:]
         pr["errs"] = 0 if ok or hit or failed else pr.get("errs", 0) + 1
         broken = pr["errs"] == ERRS  # once: the agent fixes its watch, or says why the error is fine
-        if hit or failed or changed or over or broken:
+        clash = None if hit or failed or pr.get("clash") else next(
+            (f"its {k} pattern can never match: {why}" for k in ("done", "fail") if (why := order_clash(pr.get(k), out))), None)
+        if clash:  # once: the agent fixes its pattern (a watch that can't match would only wait out its checks)
+            pr["clash"] = clash
+        if hit or failed or changed or over or broken or clash:
             w.update(wake=("done matched" if hit else "failed" if failed else "output changed" if changed else
-                           "the watch command fails" if broken else "last check"), next=0)
+                           "the watch command fails" if broken else clash or "last check"), next=0)
             if over and not hit:
                 w["checks"] = max(w.get("checks", 0), step["checks"] - 1)  # this look is the last one, then a person takes over
             insights.bump(crew, "watch_wakes")

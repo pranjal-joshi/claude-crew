@@ -116,8 +116,8 @@ class Retries(Base):
                 self.assertTrue(health.tick_retries(self.crew))
             self.assertEqual((self.a["status"], self.a["error"]), ("idle", None))
         self.begin(t)
-        self.result(False, "API Error: 529 Overloaded")  # out of retries
-        self.assertEqual((t["col"], self.a["status"]), ("backlog", "error"))
+        self.result(False, "API Error: 529 Overloaded")  # out of retries: the card waits for you, the agent goes on
+        self.assertEqual((t["col"], t["hold"], self.a["status"]), ("backlog", True, "idle"))
         self.assertTrue(any(x["key"] == f"retry:{t['id']}" for x in self.crew.alerts))
 
     def test_dispatch_picks_it_up_again(self):
@@ -308,8 +308,8 @@ class FaultyProcess(TempCrewCase):
             self.crew._kill_proc(self.a["name"], wait=True)  # its replacement reads the new CREW_FAULT_MSG
             self.a.update(status="idle", error=None)
             self.t.update(retry_at=0)
-        self.run_fault("error", "Invalid API key")  # not passing: no second retry is scheduled
-        self.assertEqual((self.a["status"], self.t["retries"], self.t["col"]), ("error", 1, "backlog"))
+        self.run_fault("error", "Invalid API key")  # not passing: no second retry; the card waits for you
+        self.assertEqual((self.a["status"], self.t["retries"], self.t["col"], self.t["hold"]), ("idle", 1, "backlog", True))
 
     def test_a_good_turn(self):
         self.run_fault("ok")

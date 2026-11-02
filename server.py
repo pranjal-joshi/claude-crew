@@ -734,7 +734,7 @@ class Crew:
                     self.event("error", f"{a['name']} exited unexpectedly", a["name"])
                     if (t := self._task(a["task"])) and t["col"] == "doing":  # the session is kept: a retry resumes it
                         if not agents.health.schedule_retry(self, a, t, a["error"]):
-                            t.update(col="backlog", who=t.get("pinned"))
+                            agents.health.park(self, a, t, a["error"])
                         a["task"] = None
         self.touch()
 
@@ -913,7 +913,7 @@ class Crew:
         if (d.get("is_error") or st != "success") and self._fall_back(a, task, str(d.get("result") or st or "error")):
             return
         if d.get("is_error") or st != "success":
-            msg = d.get("result") or st or "error"
+            msg = d.get("result") or "; ".join(map(str, d.get("errors") or [])) or st or "error"
             a["status"], a["error"] = "error", str(msg)[:400]
             if not (a["log"] and a["log"][-1]["kind"] == "text" and a["log"][-1]["text"].strip() == a["error"].strip()):
                 self.log(a, "error", a["error"])
@@ -921,9 +921,11 @@ class Crew:
                 a["log"][-1]["kind"] = "error"
             self.event("error", f"{a['name']}: {a['error'][:120]}", a["name"])
             if task:
+                if agents.health.lost_session(self, a, task, a["error"]):
+                    return
                 if not agents.health.schedule_retry(self, a, task, a["error"]):
                     self._task_event(task, "error", summary=a["error"])  # a retry isn't over yet: no error event
-                    task["col"], task["who"] = "backlog", task.get("pinned")
+                    agents.health.park(self, a, task, a["error"])
                 a["task"] = None
             return
         agents.health.succeeded(self, task)
