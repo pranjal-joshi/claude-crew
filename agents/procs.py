@@ -13,7 +13,7 @@ import time
 IS_WIN = os.name == "nt"
 
 STDIN_LIMIT = 15.0  # a write to an agent's stdin that blocks longer than this means the process is hung
-STARTUP_LIMIT = 180.0  # the same, before the process has printed anything: Claude reads no input while it loads its
+STARTUP_LIMIT = 180.0  # the same, before the process has sent its init event: Claude reads no input while it loads its
 # skills and connects its MCP servers, and a brief bigger than the pipe buffer waits for that (a new lane took > 15 s)
 
 

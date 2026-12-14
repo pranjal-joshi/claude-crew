@@ -643,6 +643,18 @@ class HungStdin(TempCrewCase):
             w.ready = True  # it printed its first line: now a blocked write is a hang
             self.assertTrue(w.stuck())
 
+    def test_hook_events_before_init_do_not_end_the_startup_grace(self):
+        """SessionStart hook events arrive before Claude connects its MCP servers and reads its input."""
+        hook = json.dumps({"type": "system", "subtype": "hook_started"})
+        for lines, ready in (([hook], False), ([hook, json.dumps({"type": "system", "subtype": "init"})], True)):
+            p = subprocess.Popen([sys.executable, "-c", f"print({chr(10).join(lines)!r})"], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, text=True)
+            self.addCleanup(reap, p)
+            self.crew.procs["builder"] = p
+            w = self.crew.writers["builder"] = agents.procs.StdinWriter(p)
+            self.crew._read(self.crew.agents["builder"], p)
+            self.assertEqual(w.ready, ready)
+
 
 if __name__ == "__main__":
     unittest.main()

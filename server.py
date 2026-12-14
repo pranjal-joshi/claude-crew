@@ -707,8 +707,6 @@ class Crew:
             line = line.strip()
             if not line:
                 continue
-            if (w := self.writers.get(a["key"])) and not w.ready:
-                w.ready = True  # it has started: from now on a write that blocks 15 s means it hung
             try:
                 d = json.loads(line)
             except json.JSONDecodeError:
@@ -716,6 +714,9 @@ class Crew:
                     self.log(a, "sys", line[:500])
                 self.touch()
                 continue
+            # started only at init: SessionStart hook events come first, while Claude still loads MCP servers and reads nothing
+            if (w := self.writers.get(a["key"])) and not w.ready and (d.get("type") != "system" or d.get("subtype") == "init"):
+                w.ready = True  # from now on a write that blocks 15 s means it hung
             with self.lock:
                 if self.procs.get(a["key"]) is not p:
                     p.stdout.close()
